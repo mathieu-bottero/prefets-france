@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib3.exceptions import ProtocolError, IncompleteRead as Urllib3IncompleteRead
 from http.client import IncompleteRead as HttpIncompleteRead
+from lxml import etree as ET
 
 from poste_dreets import classifier_poste_dreets, LIBELLES_TYPE
 
@@ -262,48 +263,53 @@ def telecharger_evenements(nb_mois_arriere):
     evenements = []
     total, retenus = 0, 0
 
-    for tentative in range(1, NB_TENTATIVES + 1):
+        for tentative in range(1, NB_TENTATIVES + 1):
         try:
             response = requests.get(URL_JO, stream=True, timeout=120)
             response.raise_for_status()
             response.raw.decode_content = True
 
-            for event, elem in ET.iterparse(response.raw, events=('end',)):
-                if elem.tag != 'result':
-                    continue
+            # MODIFIÉ : gestion du XML mal formé
+            try:
+                for event, elem in ET.iterparse(response.raw, events=('end',)):
+                    if elem.tag != 'result':
+                        continue
 
-                total += 1
-                if total % 100_000 == 0:
-                    print(f"   📊 {total} nominations analysées, "
-                          f"{retenus} DREETS/DEETS/DRIEETS/DGCOPOP/DCSTEP retenues...")
+                    total += 1
+                    if total % 100_000 == 0:
+                        print(f"   📊 {total} nominations analysées, "
+                              f"{retenus} DREETS/DEETS/DRIEETS/DGCOPOP/DCSTEP retenues...")
 
-                date_pub = parse_date(elem.get('source_date', ''))
-                if not date_pub or date_pub < date_limite:
+                    date_pub = parse_date(elem.get('source_date', ''))
+                    if not date_pub or date_pub < date_limite:
+                        elem.clear()
+                        continue
+
+                    if elem.get('type_ordre', '').lower() not in TYPES_RETENUS:
+                        elem.clear()
+                        continue
+
+                    obj = elem.find('object')
+                    texte_poste = extraire_texte_concatene(obj, 'text') if obj is not None else ''
+                    texte_poste_nettoye = nettoyer_texte_poste(texte_poste)
+                    texte_lower = texte_poste_nettoye.lower()
+
+                    if not any(mot in texte_lower for mot in MOTS_CLES):
+                        elem.clear()
+                        continue
+
+                    donnees = extraire_evenement(elem)
+                    if not donnees.get('texte_poste'):
+                        donnees['texte_poste'] = texte_poste
+
+                    evenements.append(donnees)
+                    retenus += 1
                     elem.clear()
-                    continue
 
-                if elem.get('type_ordre', '').lower() not in TYPES_RETENUS:
-                    elem.clear()
-                    continue
-
-                obj = elem.find('object')
-                texte_poste = extraire_texte_concatene(obj, 'text') if obj is not None else ''
-                
-                # ⚠️ NETTOYAGE DES DOUBLONS AVANT TEST DES MOTS-CLÉS
-                texte_poste_nettoye = nettoyer_texte_poste(texte_poste)
-                texte_lower = texte_poste_nettoye.lower()
-
-                if not any(mot in texte_lower for mot in MOTS_CLES):
-                    elem.clear()
-                    continue
-
-                donnees = extraire_evenement(elem)
-                if not donnees.get('texte_poste'):
-                    donnees['texte_poste'] = texte_poste
-
-                evenements.append(donnees)
-                retenus += 1
-                elem.clear()
+            except ET.ParseError as e:
+                print(f"⚠️  XML mal formé, parsing interrompu à : {e}")
+                print(f"   Résultat partiel : {retenus} DREETS/DEETS/DRIEETS/DGCOPOP/DCSTEP "
+                      f"retenues sur {total} analysées avant l'erreur.")
 
             print(f"✅ {retenus} nominations DREETS/DEETS/DRIEETS/DGCOPOP/DCSTEP "
                   f"retenues sur {total} analysées.\n")
