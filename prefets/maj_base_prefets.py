@@ -104,19 +104,25 @@ def telecharger_evenements(nb_mois_arriere):
     response = requests.get(URL_JO, stream=True)
     response.raw.decode_content = True
     total, retenus = 0, 0
-    for event, elem in ET.iterparse(response.raw, events=('end',)):
-        if elem.tag == 'result':
-            total += 1
-            date_pub = parse_date(elem.get('source_date', ''))
-            if date_pub and date_pub >= date_limite:
-                evenements.append(extraire_evenement(elem))
-                retenus += 1
-                if retenus % 500 == 0:
-                    print(f"   ... {retenus} décisions retenues ({total} analysées)")
-            elem.clear()
+
+    # MODIFIÉ : gestion du XML mal formé
+    try:
+        for event, elem in ET.iterparse(response.raw, events=('end',)):
+            if elem.tag == 'result':
+                total += 1
+                date_pub = parse_date(elem.get('source_date', ''))
+                if date_pub and date_pub >= date_limite:
+                    evenements.append(extraire_evenement(elem))
+                    retenus += 1
+                    if retenus % 500 == 0:
+                        print(f"   ... {retenus} décisions retenues ({total} analysées)")
+                elem.clear()
+    except ET.ParseError as e:
+        print(f"⚠️  XML mal formé, parsing interrompu à : {e}")
+        print(f"   Résultat partiel : {retenus} décisions retenues sur {total} analysées avant l'erreur.")
+
     print(f"{retenus} décisions retenues sur {total} analysées.\n")
     return evenements
-
 
 # ---------------------------------------------------------------------------
 # 2. Mise à jour de l'état persistant
