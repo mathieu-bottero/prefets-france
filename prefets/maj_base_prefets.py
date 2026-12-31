@@ -41,6 +41,7 @@ import argparse
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
+from lxml import etree as ET
 
 from poste_prefectoral import classifier_postes, LIBELLES_ROLE
 
@@ -105,21 +106,19 @@ def telecharger_evenements(nb_mois_arriere):
     response.raw.decode_content = True
     total, retenus = 0, 0
 
-    # MODIFIÉ : gestion du XML mal formé
-    try:
-        for event, elem in ET.iterparse(response.raw, events=('end',)):
-            if elem.tag == 'result':
-                total += 1
-                date_pub = parse_date(elem.get('source_date', ''))
-                if date_pub and date_pub >= date_limite:
-                    evenements.append(extraire_evenement(elem))
-                    retenus += 1
-                    if retenus % 500 == 0:
-                        print(f"   ... {retenus} décisions retenues ({total} analysées)")
-                elem.clear()
-    except ET.ParseError as e:
-        print(f"⚠️  XML mal formé, parsing interrompu à : {e}")
-        print(f"   Résultat partiel : {retenus} décisions retenues sur {total} analysées avant l'erreur.")
+    # recover=True = ignore les tokens invalides et continue
+    context = ET.iterparse(response.raw, events=('end',), recover=True)
+
+    for event, elem in context:
+        if elem.tag == 'result':
+            total += 1
+            date_pub = parse_date(elem.get('source_date', ''))
+            if date_pub and date_pub >= date_limite:
+                evenements.append(extraire_evenement(elem))
+                retenus += 1
+                if retenus % 500 == 0:
+                    print(f"   ... {retenus} décisions retenues ({total} analysées)")
+            elem.clear()
 
     print(f"{retenus} décisions retenues sur {total} analysées.\n")
     return evenements
