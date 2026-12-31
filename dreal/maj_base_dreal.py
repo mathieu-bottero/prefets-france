@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib3.exceptions import ProtocolError, IncompleteRead as Urllib3IncompleteRead
 from http.client import IncompleteRead as HttpIncompleteRead
+from lxml import etree as ET
 
 from poste_dreal import classifier_poste_dreal, LIBELLES_TYPE
 
@@ -199,10 +200,8 @@ def telecharger_evenements(nb_mois_arriere):
         "directrice de l'environnement, de l'aménagement",
         "directeur régional et interdépartemental de l'environnement",
         "directrice régionale et interdépartementale de l'environnement",
-
         "directeur régional et interdépartemental de l'hébergement et du logement",
         "directrice régionale et interdépartementale de l'hébergement et du logement",
-
         "directeur des territoires, de l'alimentation et de la mer",
         "directrice des territoires, de l'alimentation et de la mer",
         "directeur général des territoires et de la mer",
@@ -221,39 +220,46 @@ def telecharger_evenements(nb_mois_arriere):
             response.raise_for_status()
             response.raw.decode_content = True
 
-            for event, elem in ET.iterparse(response.raw, events=('end',)):
-                if elem.tag != 'result':
-                    continue
+            # MODIFIÉ : gestion du XML mal formé
+            try:
+                for event, elem in ET.iterparse(response.raw, events=('end',)):
+                    if elem.tag != 'result':
+                        continue
 
-                total += 1
-                if total % 100_000 == 0:
-                    print(f"   📊 {total} nominations analysées, "
-                          f"{retenus} DREAL/DEAL/DRIEAT/DTAM/DGTM retenues...")
+                    total += 1
+                    if total % 100_000 == 0:
+                        print(f"   📊 {total} nominations analysées, "
+                              f"{retenus} DREAL/DEAL/DRIEAT/DTAM/DGTM retenues...")
 
-                date_pub = parse_date(elem.get('source_date', ''))
-                if not date_pub or date_pub < date_limite:
+                    date_pub = parse_date(elem.get('source_date', ''))
+                    if not date_pub or date_pub < date_limite:
+                        elem.clear()
+                        continue
+
+                    if elem.get('type_ordre', '').lower() not in TYPES_RETENUS:
+                        elem.clear()
+                        continue
+
+                    obj = elem.find('object')
+                    texte_poste = extraire_texte_concatene(obj, 'text') if obj is not None else ''
+                    texte_lower = texte_poste.lower()
+
+                    if not any(mot in texte_lower for mot in MOTS_CLES):
+                        elem.clear()
+                        continue
+
+                    donnees = extraire_evenement(elem)
+                    if not donnees.get('texte_poste'):
+                        donnees['texte_poste'] = texte_poste
+
+                    evenements.append(donnees)
+                    retenus += 1
                     elem.clear()
-                    continue
 
-                if elem.get('type_ordre', '').lower() not in TYPES_RETENUS:
-                    elem.clear()
-                    continue
-
-                obj = elem.find('object')
-                texte_poste = extraire_texte_concatene(obj, 'text') if obj is not None else ''
-                texte_lower = texte_poste.lower()
-
-                if not any(mot in texte_lower for mot in MOTS_CLES):
-                    elem.clear()
-                    continue
-
-                donnees = extraire_evenement(elem)
-                if not donnees.get('texte_poste'):
-                    donnees['texte_poste'] = texte_poste
-
-                evenements.append(donnees)
-                retenus += 1
-                elem.clear()
+            except ET.ParseError as e:
+                print(f"⚠️  XML mal formé, parsing interrompu à : {e}")
+                print(f"   Résultat partiel : {retenus} DREAL/DEAL/DRIEAT/DTAM/DGTM "
+                      f"retenues sur {total} analysées avant l'erreur.")
 
             print(f"✅ {retenus} nominations DREAL/DEAL/DRIEAT/DTAM/DGTM "
                   f"retenues sur {total} analysées.\n")
