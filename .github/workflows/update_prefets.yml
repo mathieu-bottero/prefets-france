@@ -34,7 +34,7 @@ jobs:
       
       - name: 🔄 Exécution du script de mise à jour
         run: |
-          python maj_administrations.py --mois 1
+          python maj_administrations.py --mois 6
       
       - name: 📊 Vérification des changements
         id: check_changes
