@@ -263,7 +263,7 @@ def telecharger_evenements(nb_mois_arriere):
     evenements = []
     total, retenus = 0, 0
 
-        for tentative in range(1, NB_TENTATIVES + 1):
+    for tentative in range(1, NB_TENTATIVES + 1):
         try:
             response = requests.get(URL_JO, stream=True, timeout=120)
             response.raise_for_status()
