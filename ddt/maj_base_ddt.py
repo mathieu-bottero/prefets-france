@@ -28,6 +28,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib3.exceptions import ProtocolError, IncompleteRead as Urllib3IncompleteRead
 from http.client import IncompleteRead as HttpIncompleteRead
+from lxml import etree as ET
 
 from poste_ddt import classifier_poste_ddt, LIBELLES_TYPE
 
@@ -171,10 +172,6 @@ def telecharger_fichier_avec_reprise(url, chemin_local):
 
 
 def telecharger_evenements(nb_mois_arriere):
-    """
-    Parse le flux JO en streaming (sans télécharger le fichier complet).
-    Ne conserve que les nominations DDT/DDTM.
-    """
     date_limite = datetime.now() - timedelta(days=nb_mois_arriere * 30)
     print(f"\n📡 Connexion au flux JO (depuis le {date_limite.strftime('%d/%m/%Y')})...")
 
@@ -184,7 +181,6 @@ def telecharger_evenements(nb_mois_arriere):
     )
     TYPES_RETENUS = {'nomination', 'renouvellement'}
 
-    # ── Streaming direct depuis l'API ────────────────────────────────────
     print("🔍 Parsing en streaming (pas de téléchargement complet)...")
     
     evenements = []
@@ -195,45 +191,45 @@ def telecharger_evenements(nb_mois_arriere):
         response.raise_for_status()
         response.raw.decode_content = True
         
-        # Parse XML au fur et à mesure (sans charger en mémoire)
-        for event, elem in ET.iterparse(response.raw, events=('end',)):
-            if elem.tag != 'result':
-                continue
+        # MODIFIÉ : gestion du XML mal formé
+        try:
+            for event, elem in ET.iterparse(response.raw, events=('end',)):
+                if elem.tag != 'result':
+                    continue
 
-            total += 1
-            
-            # Afficher la progression tous les 100000 éléments
-            if total % 100000 == 0:
-                print(f"   📊 {total} nominations analysées, {retenus} DDT/DDTM retenues...")
+                total += 1
+                
+                if total % 100000 == 0:
+                    print(f"   📊 {total} nominations analysées, {retenus} DDT/DDTM retenues...")
 
-            # ── filtre date ──────────────────────────────────────────────
-            date_pub = parse_date(elem.get('source_date', ''))
-            if not date_pub or date_pub < date_limite:
+                date_pub = parse_date(elem.get('source_date', ''))
+                if not date_pub or date_pub < date_limite:
+                    elem.clear()
+                    continue
+
+                if elem.get('type_ordre', '').lower() not in TYPES_RETENUS:
+                    elem.clear()
+                    continue
+
+                obj = elem.find('object')
+                texte_poste = extraire_texte_concatene(obj, 'text') if obj is not None else ''
+                if not any(mot in texte_poste.lower() for mot in MOTS_CLES):
+                    elem.clear()
+                    continue
+
+                donnees = extraire_evenement(elem)
+                if not donnees.get('texte_poste'):
+                    donnees['texte_poste'] = texte_poste
+
+                evenements.append(donnees)
+                retenus += 1
+
                 elem.clear()
-                continue
 
-            # ── filtre type_ordre ────────────────────────────────────────
-            if elem.get('type_ordre', '').lower() not in TYPES_RETENUS:
-                elem.clear()
-                continue
+        except ET.ParseError as e:
+            print(f"⚠️  XML mal formé, parsing interrompu à : {e}")
+            print(f"   Résultat partiel : {retenus} DDT/DDTM retenues sur {total} analysées avant l'erreur.")
 
-            # ── filtre textuel DDT (AVANT d'extraire tout le contenu) ────
-            obj = elem.find('object')
-            texte_poste = extraire_texte_concatene(obj, 'text') if obj is not None else ''
-            if not any(mot in texte_poste.lower() for mot in MOTS_CLES):
-                elem.clear()
-                continue
-
-            # ── extraction complète SEULEMENT si c'est un DDT/DDTM ───────
-            donnees = extraire_evenement(elem)
-            if not donnees.get('texte_poste'):
-                donnees['texte_poste'] = texte_poste
-
-            evenements.append(donnees)
-            retenus += 1
-
-            elem.clear()  # Libérer la mémoire
-        
         print(f"✅ {retenus} nominations DDT/DDTM retenues sur {total} analysées.\n")
         
     except requests.exceptions.RequestException as e:
