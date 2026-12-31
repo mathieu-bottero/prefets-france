@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib3.exceptions import ProtocolError, IncompleteRead as Urllib3IncompleteRead
 from http.client import IncompleteRead as HttpIncompleteRead
+from lxml import etree as ET
 
 from poste_ddets_ddpp import (
     classifier_poste_ddets_ddpp,
@@ -105,13 +106,8 @@ def extraire_evenement(result):
     return donnees
 
 def telecharger_evenements(nb_mois_arriere):
-    """
-    Parse le flux JO en streaming.
-    Ne conserve que les nominations DDETS/DDPP/DDETSPP.
-    """
     date_limite = datetime.now() - timedelta(days=nb_mois_arriere * 30)
     
-    # Ne pas chercher avant la création des DDETS (1er avril 2021)
     date_creation_ddets = datetime(2020, 10, 1)
     if date_limite < date_creation_ddets:
         date_limite = date_creation_ddets
@@ -138,56 +134,56 @@ def telecharger_evenements(nb_mois_arriere):
         response.raise_for_status()
         response.raw.decode_content = True
         
-        for event, elem in ET.iterparse(response.raw, events=('end',)):
-            if elem.tag != 'result':
-                continue
+        # MODIFIÉ : gestion du XML mal formé
+        try:
+            for event, elem in ET.iterparse(response.raw, events=('end',)):
+                if elem.tag != 'result':
+                    continue
 
-            total += 1
-            
-            if total % 100000 == 0:
-                print(f"   📊 {total} nominations analysées, {retenus} DDETS/DDPP/DDETSPP retenues...")
+                total += 1
+                
+                if total % 100000 == 0:
+                    print(f"   📊 {total} nominations analysées, {retenus} DDETS/DDPP/DDETSPP retenues...")
 
-            # Filtre date
-            date_pub = parse_date(elem.get('source_date', ''))
-            if not date_pub or date_pub < date_limite:
+                date_pub = parse_date(elem.get('source_date', ''))
+                if not date_pub or date_pub < date_limite:
+                    elem.clear()
+                    continue
+
+                if elem.get('type_ordre', '').lower() not in TYPES_RETENUS:
+                    elem.clear()
+                    continue
+
+                obj = elem.find('object')
+                person = elem.find('person')
+
+                texte_objet = extraire_texte_concatene(obj, 'text') if obj is not None else ''
+                texte_person = extraire_texte_concatene(person, 'text') if person is not None else ''
+                texte_complet = f"{texte_objet} {texte_person}".lower()
+
+                if not any(mot in texte_complet for mot in MOTS_CLES):
+                    elem.clear()
+                    continue
+
+                donnees = extraire_evenement(elem)
+
+                if not donnees.get('texte_poste'):
+                    donnees['texte_poste'] = texte_objet
+                if not donnees.get('texte_contexte'):
+                    donnees['texte_contexte'] = texte_person
+
+                texte_complet_pour_classif = f"{donnees.get('texte_poste', '')} {donnees.get('texte_contexte', '')}"
+                donnees['texte_complet_brut'] = texte_complet_pour_classif
+
+                evenements.append(donnees)
+                retenus += 1
+
                 elem.clear()
-                continue
 
-            # Filtre type_ordre
-            if elem.get('type_ordre', '').lower() not in TYPES_RETENUS:
-                elem.clear()
-                continue
+        except ET.ParseError as e:
+            print(f"⚠️  XML mal formé, parsing interrompu à : {e}")
+            print(f"   Résultat partiel : {retenus} DDETS/DDPP/DDETSPP retenues sur {total} analysées avant l'erreur.")
 
-            # ── filtre textuel (chercher dans object ET person) ────
-            obj = elem.find('object')
-            person = elem.find('person')
-
-            texte_objet = extraire_texte_concatene(obj, 'text') if obj is not None else ''
-            texte_person = extraire_texte_concatene(person, 'text') if person is not None else ''
-            texte_complet = f"{texte_objet} {texte_person}".lower()
-
-            if not any(mot in texte_complet for mot in MOTS_CLES):
-                elem.clear()
-                continue
-
-            # Extraction complète
-            donnees = extraire_evenement(elem)
-
-            # S'assurer que texte_poste contient le texte complet (objet + personne)
-            if not donnees.get('texte_poste'):
-                donnees['texte_poste'] = texte_objet
-            if not donnees.get('texte_contexte'):
-                donnees['texte_contexte'] = texte_person
-
-            # Concaténer les deux pour classifier
-            texte_complet_pour_classif = f"{donnees.get('texte_poste', '')} {donnees.get('texte_contexte', '')}"
-            donnees['texte_complet_brut'] = texte_complet_pour_classif
-
-            evenements.append(donnees)
-            retenus += 1
-
-            elem.clear()
-        
         print(f"✅ {retenus} nominations DDETS/DDPP/DDETSPP retenues sur {total} analysées.\n")
         
     except requests.exceptions.RequestException as e:
